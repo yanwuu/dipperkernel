@@ -1859,6 +1859,12 @@ int smblib_vbus_regulator_enable(struct regulator_dev *rdev)
 	int rc = 0;
 
 	mutex_lock(&chg->otg_oc_lock);
+	if (READ_ONCE(chg->sdp_icl_boost_ma) > 0) {
+		smblib_err(chg, "Refusing OTG VBUS enable while sdp_icl_boost_ma=%d\n",
+			   READ_ONCE(chg->sdp_icl_boost_ma));
+		rc = -EBUSY;
+		goto unlock;
+	}
 	if (chg->otg_en)
 		goto unlock;
 
@@ -3372,6 +3378,65 @@ int smblib_set_prop_pd_current_max(struct smb_charger *chg,
 }
 
 #define FLOAT_CHARGER_UA		1000000
+
+#define SDP_ICL_BOOST_MIN_MA	500
+#define SDP_ICL_BOOST_MAX_MA	2000
+
+static bool smblib_is_otg_vbus_active(struct smb_charger *chg)
+{
+	return chg->otg_en || chg->otg_present;
+}
+
+static int smblib_sdp_boost_ua(struct smb_charger *chg)
+{
+	int ma = READ_ONCE(chg->sdp_icl_boost_ma);
+
+	if (ma < SDP_ICL_BOOST_MIN_MA || smblib_is_otg_vbus_active(chg))
+		return 0;
+	if (ma > SDP_ICL_BOOST_MAX_MA)
+		ma = SDP_ICL_BOOST_MAX_MA;
+	return ma * 1000;
+}
+
+int smblib_get_sdp_icl_boost_ma(struct smb_charger *chg)
+{
+	return READ_ONCE(chg->sdp_icl_boost_ma);
+}
+
+int smblib_set_sdp_icl_boost_ma(struct smb_charger *chg, int ma)
+{
+	int ua;
+
+	if (ma < 0 || (ma > 0 && ma < SDP_ICL_BOOST_MIN_MA))
+		return -EINVAL;
+	if (ma > SDP_ICL_BOOST_MAX_MA)
+		ma = SDP_ICL_BOOST_MAX_MA;
+	if (ma > 0 && smblib_is_otg_vbus_active(chg)) {
+		smblib_err(chg, "Refusing sdp_icl_boost_ma=%d while OTG VBUS boost is active\n", ma);
+		return -EBUSY;
+	}
+
+	WRITE_ONCE(chg->sdp_icl_boost_ma, ma);
+	ua = ma * 1000;
+
+	if (!chg->pd_active && chg->usb_icl_votable) {
+		if ((chg->real_charger_type == POWER_SUPPLY_TYPE_USB ||
+		     chg->usb_psy_desc.type == POWER_SUPPLY_TYPE_USB) &&
+		    is_client_vote_enabled(chg->usb_icl_votable, USB_PSY_VOTER) &&
+		    get_client_vote(chg->usb_icl_votable, USB_PSY_VOTER) > 0) {
+			vote(chg->usb_icl_votable, USB_PSY_VOTER, true,
+			     ua ? ua : SDP_CURRENT_UA);
+		} else if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB_FLOAT &&
+			   is_client_vote_enabled(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER)) {
+			vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, true,
+			     (ua > FLOAT_CHARGER_UA) ? ua : FLOAT_CHARGER_UA);
+		}
+		rerun_election(chg->usb_icl_votable);
+	}
+
+	return 0;
+}
+
 static int smblib_handle_usb_current(struct smb_charger *chg,
 					int usb_current)
 {
@@ -3389,6 +3454,8 @@ static int smblib_handle_usb_current(struct smb_charger *chg,
 			typec_mode = smblib_get_prop_typec_mode(chg);
 			rp_ua = get_rp_based_dcp_current(chg, typec_mode);
 			rp_ua = FLOAT_CHARGER_UA;
+			if (smblib_sdp_boost_ua(chg) > rp_ua)
+				rp_ua = smblib_sdp_boost_ua(chg);
 			rc = vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER,
 								true, rp_ua);
 			if (rc < 0)
@@ -3401,6 +3468,8 @@ static int smblib_handle_usb_current(struct smb_charger *chg,
 			 */
 			chg->real_charger_type = POWER_SUPPLY_TYPE_USB;
 			chg->usb_psy_desc.type = POWER_SUPPLY_TYPE_USB;
+			if (usb_current > 0 && smblib_sdp_boost_ua(chg) > usb_current)
+				usb_current = smblib_sdp_boost_ua(chg);
 			rc = vote(chg->usb_icl_votable, USB_PSY_VOTER,
 						true, usb_current);
 			if (rc < 0)
@@ -3411,6 +3480,8 @@ static int smblib_handle_usb_current(struct smb_charger *chg,
 				return rc;
 		}
 	} else {
+		if (usb_current > 0 && smblib_sdp_boost_ua(chg) > usb_current)
+			usb_current = smblib_sdp_boost_ua(chg);
 		rc = vote(chg->usb_icl_votable, USB_PSY_VOTER,
 					true, usb_current);
 	}
@@ -4742,7 +4813,8 @@ static void smblib_force_legacy_icl(struct smb_charger *chg, int pst)
 		 */
 		if (!is_client_vote_enabled(chg->usb_icl_votable,
 								USB_PSY_VOTER))
-			vote(chg->usb_icl_votable, USB_PSY_VOTER, true, 500000);
+			vote(chg->usb_icl_votable, USB_PSY_VOTER, true,
+			     smblib_sdp_boost_ua(chg) ? smblib_sdp_boost_ua(chg) : 500000);
 		vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, false, 0);
 		break;
 	case POWER_SUPPLY_TYPE_USB_CDP:
@@ -4759,7 +4831,9 @@ static void smblib_force_legacy_icl(struct smb_charger *chg, int pst)
 		 * if this is a SDP and appropriately set the current
 		 */
 		if (chg->recheck_charger)
-			vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, true, 1000000);
+			vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, true,
+			     (smblib_sdp_boost_ua(chg) > FLOAT_CHARGER_UA) ?
+			     smblib_sdp_boost_ua(chg) : 1000000);
 		else
 			vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, true, 100000);
 		break;
@@ -4883,7 +4957,9 @@ static void smblib_handle_apsd_done(struct smb_charger *chg, bool rising)
 			smblib_set_prop_pd_active(chg, &pval);
 			chg->float_rerun_apsd = false;
 		} else if (apsd_result->bit & FLOAT_CHARGER_BIT) {
-			vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, true, 1000000);
+			vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, true,
+			     (smblib_sdp_boost_ua(chg) > FLOAT_CHARGER_UA) ?
+			     smblib_sdp_boost_ua(chg) : 1000000);
 			chg->float_rerun_apsd = false;
 		}
 	}

@@ -456,6 +456,7 @@ struct smb_charger {
 	int			die_health;
 	int                     recheck_charger;
 	int                     precheck_charger_type;
+	int			sdp_icl_boost_ma;
 
 };
 
@@ -644,6 +645,8 @@ int smblib_toggle_stat(struct smb_charger *chg, int reset);
 int smblib_set_prop_wireless_wakelock(struct smb_charger *chg,
 				const union power_supply_propval *val);
 
+int smblib_get_sdp_icl_boost_ma(struct smb_charger *chg);
+int smblib_set_sdp_icl_boost_ma(struct smb_charger *chg, int ma);
 int smblib_init(struct smb_charger *chg);
 int smblib_deinit(struct smb_charger *chg);
 

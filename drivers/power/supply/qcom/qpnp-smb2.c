@@ -751,6 +751,38 @@ static int smb2_usb_prop_is_writeable(struct power_supply *psy,
 	return 0;
 }
 
+static ssize_t sdp_icl_boost_ma_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+	struct smb2 *chip = power_supply_get_drvdata(psy);
+
+	if (!chip)
+		return -ENODEV;
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 smblib_get_sdp_icl_boost_ma(&chip->chg));
+}
+
+static ssize_t sdp_icl_boost_ma_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+	struct smb2 *chip = power_supply_get_drvdata(psy);
+	int ma, rc;
+
+	if (!chip)
+		return -ENODEV;
+	rc = kstrtoint(buf, 10, &ma);
+	if (rc)
+		return rc;
+	mutex_lock(&chip->chg.lock);
+	rc = smblib_set_sdp_icl_boost_ma(&chip->chg, ma);
+	mutex_unlock(&chip->chg.lock);
+	return rc ? rc : count;
+}
+static DEVICE_ATTR_RW(sdp_icl_boost_ma);
+
 static int smb2_init_usb_psy(struct smb2 *chip)
 {
 	struct power_supply_config usb_cfg = {};
@@ -773,6 +805,9 @@ static int smb2_init_usb_psy(struct smb2 *chip)
 		pr_err("Couldn't register USB power supply\n");
 		return PTR_ERR(chg->usb_psy);
 	}
+
+	if (device_create_file(&chg->usb_psy->dev, &dev_attr_sdp_icl_boost_ma))
+		pr_warn("Couldn't create sdp_icl_boost_ma sysfs attr\n");
 
 	return 0;
 }
