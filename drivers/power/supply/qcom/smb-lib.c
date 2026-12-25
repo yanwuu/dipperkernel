@@ -1149,7 +1149,8 @@ int smblib_set_icl_current(struct smb_charger *chg, int icl_ua)
 
 	/* configure current */
 	if (chg->typec_mode == POWER_SUPPLY_TYPEC_SOURCE_DEFAULT
-		&& (chg->real_charger_type == POWER_SUPPLY_TYPE_USB)) {
+		&& (chg->real_charger_type == POWER_SUPPLY_TYPE_USB)
+		&& (icl_ua <= USBIN_500MA)) {
 		rc = set_sdp_current(chg, icl_ua);
 		if (rc < 0) {
 			smblib_err(chg, "Couldn't set SDP ICL rc=%d\n", rc);
@@ -1179,8 +1180,9 @@ override_suspend_config:
 		/* remove override if no voters - hw defaults is desired */
 		override = false;
 	} else if (chg->typec_mode == POWER_SUPPLY_TYPEC_SOURCE_DEFAULT) {
-		if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB)
-			/* For std cable with type = SDP never override */
+		if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB
+			&& (icl_ua <= USBIN_500MA))
+			/* For std cable with type = SDP <= 500mA never override */
 			override = false;
 		else if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB_CDP
 			&& icl_ua == 1500000)
@@ -1218,7 +1220,14 @@ int smblib_get_icl_current(struct smb_charger *chg, int *icl_ua)
 	u8 load_cfg;
 	bool override;
 
-	if (((chg->typec_mode == POWER_SUPPLY_TYPEC_SOURCE_DEFAULT)
+	rc = smblib_read(chg, USBIN_LOAD_CFG_REG, &load_cfg);
+	if (rc < 0) {
+		smblib_err(chg, "Couldn't get load cfg rc=%d\n", rc);
+		return rc;
+	}
+	override = load_cfg & ICL_OVERRIDE_AFTER_APSD_BIT;
+
+	if (!override && ((chg->typec_mode == POWER_SUPPLY_TYPEC_SOURCE_DEFAULT)
 		|| (chg->connector_type == POWER_SUPPLY_CONNECTOR_MICRO_USB))
 		&& (chg->usb_psy_desc.type == POWER_SUPPLY_TYPE_USB)) {
 		rc = get_sdp_current(chg, icl_ua);
@@ -1227,12 +1236,6 @@ int smblib_get_icl_current(struct smb_charger *chg, int *icl_ua)
 			return rc;
 		}
 	} else {
-		rc = smblib_read(chg, USBIN_LOAD_CFG_REG, &load_cfg);
-		if (rc < 0) {
-			smblib_err(chg, "Couldn't get load cfg rc=%d\n", rc);
-			return rc;
-		}
-		override = load_cfg & ICL_OVERRIDE_AFTER_APSD_BIT;
 		if (!override)
 			return INT_MAX;
 
