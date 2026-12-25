@@ -199,7 +199,12 @@ static int32_t cam_a5_download_fw(void *device_priv)
 	pdev = soc_info->pdev;
 	cam_a5_soc_info = soc_info->soc_private;
 
-	rc = request_firmware(&core_info->fw_elf, "CAMERA_ICP.elf", &pdev->dev);
+	CAM_INFO(CAM_ICP, "Attempting firmware load via request_firmware_direct");
+	rc = request_firmware_direct(&core_info->fw_elf, "CAMERA_ICP.elf", &pdev->dev);
+	if (rc) {
+		CAM_ERR(CAM_ICP, "request_firmware_direct failed: %d, trying request_firmware", rc);
+		rc = request_firmware(&core_info->fw_elf, "CAMERA_ICP.elf", &pdev->dev);
+	}
 	if (rc) {
 		CAM_ERR(CAM_ICP, "Failed to locate fw: %d", rc);
 		return rc;

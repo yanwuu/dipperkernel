@@ -1043,6 +1043,15 @@ void subsystem_put(void *subsystem)
 			subsys->desc->name, __func__))
 		goto err_out;
 	if (!--subsys->count) {
+		if (!strcmp(subsys->desc->name, "adsp") ||
+		    !strcmp(subsys->desc->name, "modem") ||
+		    !strcmp(subsys->desc->name, "slpi") ||
+		    !strcmp(subsys->desc->name, "cdsp")) {
+			pr_info("subsystem_put: keeping %s online to avoid SoC reset\n",
+				subsys->desc->name);
+			subsys->count++;
+			goto err_out;
+		}
 		subsys_stop(subsys);
 		if (subsys->do_ramdump_on_put)
 			subsystem_ramdump(subsys, NULL);

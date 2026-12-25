@@ -516,6 +516,11 @@ void cam_hfi_disable_cpu(void __iomem *icp_base)
 	uint32_t val;
 	uint32_t try = 0;
 
+	if (!icp_base) {
+		CAM_ERR(CAM_HFI, "icp_base is NULL, skip disable");
+		return;
+	}
+
 	while (try < HFI_MAX_PC_POLL_TRY) {
 		data = cam_io_r_mb(icp_base + HFI_REG_A5_CSR_A5_STATUS);
 		CAM_DBG(CAM_HFI, "wfi status = %x\n", (int)data);
@@ -539,12 +544,19 @@ void cam_hfi_disable_cpu(void __iomem *icp_base)
 
 	cam_io_w_mb((uint32_t)ICP_INIT_REQUEST_RESET,
 		icp_base + HFI_REG_HOST_ICP_INIT_REQUEST);
-	cam_io_w_mb((uint32_t)INTR_DISABLE,
-		g_hfi->csr_base + HFI_REG_A5_CSR_A2HOSTINTEN);
+	if (g_hfi && g_hfi->csr_base)
+		cam_io_w_mb((uint32_t)INTR_DISABLE,
+			g_hfi->csr_base + HFI_REG_A5_CSR_A2HOSTINTEN);
+	else
+		CAM_ERR(CAM_HFI, "g_hfi or csr_base is NULL, skip intr disable");
 }
 
 void cam_hfi_enable_cpu(void __iomem *icp_base)
 {
+	if (!icp_base) {
+		CAM_ERR(CAM_HFI, "icp_base is NULL, skip enable");
+		return;
+	}
 	cam_io_w_mb((uint32_t)ICP_FLAG_CSR_A5_EN,
 			icp_base + HFI_REG_A5_CSR_A5_CONTROL);
 	cam_io_w_mb((uint32_t)0x10, icp_base + HFI_REG_A5_CSR_NSEC_RESET);

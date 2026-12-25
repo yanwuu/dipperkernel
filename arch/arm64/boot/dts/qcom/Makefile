@@ -118,7 +118,7 @@ dtb-$(CONFIG_MACH_XIAOMI_E10) += \
 	beryllium-p2-v2.1.dtb \
 	beryllium-mp-v2.1.dtb
 
-dtb-$(CONFIG_MACH_XIAOMI_E1S) += \
+dtb-$(CONFIG_ARCH_SDM845) += \
 	equuleus-p0-v2.dtb \
 	equuleus-p0-v2.1.dtb \
 	equuleus-p1-v2.dtb \
