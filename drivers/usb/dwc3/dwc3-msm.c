@@ -53,6 +53,8 @@
 #include "core.h"
 #include "gadget.h"
 #include "dbm.h"
+
+__weak void smblib_set_host_dpdm_isolate(bool enable) {}
 #include "debug.h"
 #include "xhci.h"
 
@@ -3977,6 +3979,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 	if (on) {
 		dev_dbg(mdwc->dev, "%s: turn on host\n", __func__);
 
+		smblib_set_host_dpdm_isolate(true);
 		mdwc->hs_phy->flags |= PHY_HOST_MODE;
 		pm_runtime_get_sync(mdwc->dev);
 		dbg_event(0xFF, "StrtHost gync",
@@ -3997,6 +4000,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 			pm_runtime_put_sync(mdwc->dev);
 			dbg_event(0xFF, "vregerr psync",
 				atomic_read(&mdwc->dev->power.usage_count));
+			smblib_set_host_dpdm_isolate(false);
 			return ret;
 		}
 
@@ -4020,6 +4024,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 			dbg_event(0xFF, "pdeverr psync",
 				atomic_read(&mdwc->dev->power.usage_count));
 			usb_unregister_notify(&mdwc->host_nb);
+			smblib_set_host_dpdm_isolate(false);
 			return ret;
 		}
 
@@ -4103,6 +4108,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 		pm_runtime_put_sync_suspend(mdwc->dev);
 		dbg_event(0xFF, "StopHost psync",
 			atomic_read(&mdwc->dev->power.usage_count));
+		smblib_set_host_dpdm_isolate(false);
 	}
 
 	return 0;

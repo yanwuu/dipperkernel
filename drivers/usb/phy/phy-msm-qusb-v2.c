@@ -976,6 +976,10 @@ static int qusb_phy_dpdm_regulator_enable(struct regulator_dev *rdev)
 	dev_dbg(qphy->phy.dev, "%s dpdm_enable:%d\n",
 				__func__, qphy->dpdm_enable);
 
+	if ((qphy->phy.flags & PHY_HOST_MODE) || qphy->cable_connected) {
+		dev_dbg(qphy->phy.dev, "%s: skip DPDM in host/connected state\n", __func__);
+		return 0;
+	}
 	if (!qphy->dpdm_enable) {
 		ret = qusb_phy_enable_power(qphy, true);
 		if (ret < 0) {

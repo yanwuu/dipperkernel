@@ -579,11 +579,17 @@ static int smblib_set_usb_pd_allowed_voltage(struct smb_charger *chg,
 /********************
  * HELPER FUNCTIONS *
  ********************/
+static struct smb_charger *g_smb_chg;
+static bool g_host_dpdm_isolate;
+
 static int smblib_request_dpdm(struct smb_charger *chg, bool enable)
 {
 	int rc = 0;
 
 	if (chg->pr_swap_in_progress)
+		return 0;
+
+	if (enable && READ_ONCE(chg->host_dpdm_isolate))
 		return 0;
 
 	/* fetch the DPDM regulator */
@@ -752,6 +758,9 @@ static void dump_regs(struct smb_charger *chg)
 static void smblib_rerun_apsd(struct smb_charger *chg)
 {
 	int rc;
+
+	if (READ_ONCE(chg->host_dpdm_isolate))
+		return;
 
 	smblib_dbg(chg, PR_MISC, "re-running APSD\n");
 	if (chg->wa_flags & QC_AUTH_INTERRUPT_WA_BIT) {
@@ -1499,7 +1508,9 @@ static int smblib_hvdcp_enable_vote_callback(struct votable *votable,
 	 * This ensures only qc 2.0 detection runs but no vbus
 	 * negotiation happens.
 	 */
-	if (!hvdcp_enable)
+	if (READ_ONCE(chg->host_dpdm_isolate))
+		val = 0;
+	else if (!hvdcp_enable)
 		val = HVDCP_EN_BIT;
 
 	rc = smblib_masked_write(chg, USBIN_OPTIONS_1_CFG_REG,
@@ -4430,9 +4441,19 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 
 		smblib_wireless_set_enable(chg, false);
 
-		rc = smblib_request_dpdm(chg, true);
-		if (rc < 0)
-			smblib_err(chg, "Couldn't to enable DPDM rc=%d\n", rc);
+		if (READ_ONCE(chg->host_dpdm_isolate)) {
+			if (!chg->pd_active) {
+				int boost_ua = smblib_sdp_boost_ua(chg);
+				chg->real_charger_type = POWER_SUPPLY_TYPE_USB_FLOAT;
+				chg->usb_psy_desc.type = POWER_SUPPLY_TYPE_USB_FLOAT;
+				vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, true,
+				     (boost_ua > FLOAT_CHARGER_UA) ? boost_ua : FLOAT_CHARGER_UA);
+			}
+		} else {
+			rc = smblib_request_dpdm(chg, true);
+			if (rc < 0)
+				smblib_err(chg, "Couldn't to enable DPDM rc=%d\n", rc);
+		}
 
 		if (get_client_vote_locked(chg->usb_icl_votable, USER_VOTER) != 0) {
 			rc = smblib_set_usb_suspend(chg, false);
@@ -5847,6 +5868,9 @@ static void smblib_hvdcp_detect_work(struct work_struct *work)
 	struct smb_charger *chg = container_of(work, struct smb_charger,
 					       hvdcp_detect_work.work);
 
+	if (READ_ONCE(chg->host_dpdm_isolate))
+		return;
+
 	vote(chg->pd_disallowed_votable_indirect, HVDCP_TIMEOUT_VOTER,
 				false, 0);
 	power_supply_changed(chg->usb_psy);
@@ -6230,6 +6254,9 @@ static void smblib_charger_type_recheck(struct work_struct *work)
 	int recheck_time = TYPE_RECHECK_TIME_5S;
 	static int last_charger_type, check_count;
 
+	if (READ_ONCE(chg->host_dpdm_isolate))
+		return;
+
 	smblib_dbg(chg, PR_OEM, "typec_mode:%d,last:%d:real:%d\n",
 			chg->typec_mode, last_charger_type, chg->real_charger_type);
 
@@ -6603,6 +6630,9 @@ int smblib_init(struct smb_charger *chg)
 				return rc;
 			}
 		}
+		WRITE_ONCE(g_smb_chg, chg);
+		if (READ_ONCE(g_host_dpdm_isolate))
+			smblib_set_host_dpdm_isolate(true);
 		break;
 	case PARALLEL_SLAVE:
 		break;
@@ -6614,8 +6644,38 @@ int smblib_init(struct smb_charger *chg)
 	return rc;
 }
 
+void smblib_set_host_dpdm_isolate(bool enable)
+{
+	struct smb_charger *chg;
+	u8 mask = HVDCP_AUTH_ALG_EN_CFG_BIT | HVDCP_AUTONOMOUS_MODE_EN_CFG_BIT |
+		  AUTO_SRC_DETECT_BIT | HVDCP_EN_BIT;
+
+	WRITE_ONCE(g_host_dpdm_isolate, enable);
+	chg = READ_ONCE(g_smb_chg);
+	if (!chg)
+		return;
+
+	WRITE_ONCE(chg->host_dpdm_isolate, enable);
+	if (enable) {
+		cancel_delayed_work_sync(&chg->charger_type_recheck);
+		cancel_delayed_work_sync(&chg->hvdcp_detect_work);
+		chg->recheck_charger = false;
+		smblib_request_dpdm(chg, false);
+		smblib_masked_write(chg, USBIN_OPTIONS_1_CFG_REG, mask, 0);
+		pr_info("smb2: host_dpdm_isolate=1 (cleared BC1.2/HVDCP & released DPDM)\n");
+	} else {
+		smblib_masked_write(chg, USBIN_OPTIONS_1_CFG_REG,
+				    AUTO_SRC_DETECT_BIT, AUTO_SRC_DETECT_BIT);
+		pr_info("smb2: host_dpdm_isolate=0 (restored BC1.2)\n");
+	}
+}
+EXPORT_SYMBOL(smblib_set_host_dpdm_isolate);
+
 int smblib_deinit(struct smb_charger *chg)
 {
+	if (READ_ONCE(g_smb_chg) == chg)
+		WRITE_ONCE(g_smb_chg, NULL);
+
 	switch (chg->mode) {
 	case PARALLEL_MASTER:
 		cancel_work_sync(&chg->bms_update_work);

@@ -457,6 +457,7 @@ struct smb_charger {
 	int                     recheck_charger;
 	int                     precheck_charger_type;
 	int			sdp_icl_boost_ma;
+	bool			host_dpdm_isolate;
 
 };
 
@@ -647,6 +648,7 @@ int smblib_set_prop_wireless_wakelock(struct smb_charger *chg,
 
 int smblib_get_sdp_icl_boost_ma(struct smb_charger *chg);
 int smblib_set_sdp_icl_boost_ma(struct smb_charger *chg, int ma);
+void smblib_set_host_dpdm_isolate(bool enable);
 int smblib_init(struct smb_charger *chg);
 int smblib_deinit(struct smb_charger *chg);
 
